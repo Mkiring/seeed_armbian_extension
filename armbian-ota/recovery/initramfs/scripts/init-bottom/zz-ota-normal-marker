@@ -67,7 +67,8 @@ ota_env_boot_rebuild() {
 
     # Mirror 99-ota-apply's state-aware CRC rebuild: a pending transaction
     # re-arms for Rescue; only a quiet store may be rebuilt 0/normal.
-    status="$(grep -E '^STATUS=' /media/root-rw/ota-recovery/state/ota-state.env 2>/dev/null | tail -n1 | cut -d'=' -f2-)"
+    # The rw backing sits under $rootmnt until switch_root, like the lower above.
+    status="$(grep -E '^STATUS=' "${rootmnt:-/root}/media/root-rw/ota-recovery/state/ota-state.env" 2>/dev/null | tail -n1 | cut -d'=' -f2-)"
     case "${status}" in
         prepared|applied)
             echo "armbian-ota: env unreadable; re-arming for Rescue (STATUS=${status})" >&2
