@@ -375,13 +375,14 @@ function typeRows(files, board) {
 }
 function selectedFiles() { // 已添加到 Downloads 任务的文件不再出现在 Selected
   const m = manifest(), out = [];
-  const inDl = new Set(state.dlTasks.map(t => t.name));
+  // 判重含 tag: 跨 slot 同名路径非同一文件
+  const inDl = new Set(state.dlTasks.map(t => t.segs.join('/')));
   for (const [p, url] of Object.entries(m.files || {})) {
     const parts = p.split('/');
     if (parts[0] !== state.board) continue;
     const [cat, flavor, kind] = classify(parts);
     if (!state.checked.has([parts[1], cat, flavor, kind].join('|'))) continue;
-    if (!inDl.has(p)) out.push({path: p, url, size: (m.sizes || {})[p]});
+    if (!inDl.has([state.tag, ...parts].map(safeSeg).join('/'))) out.push({path: p, url, size: (m.sizes || {})[p]});
   }
   out.sort((a, b) => a.path < b.path ? -1 : 1);
   return state.filter
@@ -590,7 +591,8 @@ function renderFiles() {
   for (const f of files) {
     const tr = el('tr');
     const td1 = el('td', 'path');
-    const a = el('a', null, f.path); a.href = f.url; a.target = '_blank'; a.rel = 'noopener';
+    const a = el('a', null, f.path);
+    if (/^https?:\/\//i.test(f.url)) { a.href = f.url; a.target = '_blank'; a.rel = 'noopener'; }
     td1.append(a);
     const td2 = el('td', 'size', human(f.size));
     const td3 = el('td', 'act');
@@ -649,8 +651,9 @@ function curlScript(files) {
 function aria2Entries(files, base) { // 目录树: base + tag/板卡/变体/类目/[ota/]
   const tag = state.tag;
   return files.map(f => {
-    const segs = f.path.split('/');
-    return {url: f.url, dir: base + tag + '/' + segs.slice(0, -1).join('/'),
+    // 段清洗防穿越, 与 dlTaskAddRows 一致
+    const segs = [safeSeg(tag), ...f.path.split('/').map(safeSeg)];
+    return {url: f.url, dir: base + segs.slice(0, -1).join('/'),
             out: segs[segs.length - 1]};
   });
 }
@@ -676,7 +679,9 @@ async function aria2Known() { // aria2 现存任务: keys=指纹, done=已完成
     }
   });
   for (const m of ['tellActive', 'tellWaiting', 'tellStopped']) {
-    try { collect((await aria2Rpc('aria2.' + m, [0, 1000])).result); } catch (e) {}
+    // tellActive 只收 keys, 不收 offset/num
+    const args = m === 'tellActive' ? [] : [0, 1000];
+    try { collect((await aria2Rpc('aria2.' + m, args)).result); } catch (e) {}
   }
   return {keys, done, paused, gids};
 }
@@ -723,14 +728,19 @@ async function aria2Push(files, pickDir) {
   }
   if (errs.length) toast('Pushed ' + ok + ' tasks, ' + errs.length + ' failed: ' + errs[0]);
   else toast('Pushed ' + ok + ' tasks to ' + base + state.tag);
-  dlTaskAddAria2(freshFiles, gids);
+  // 失败项不登记, 保持可重选
+  dlTaskAddAria2(freshFiles.filter((_, i) => gids[i]), gids.filter(Boolean));
 }
 
 function dlTaskAddRows(files, mk) { // 批量登记任务行: mk(f,i) 给出差异字段(status/gid/root/note)
   const box = $('#dl-tasks');
   if (box.querySelector('.dl-empty')) box.textContent = '';
+  // 全路径判重: 防双击/异步间隙重复登记
+  const inQueue = new Set(state.dlTasks.map(t => t.segs.join('/')));
   files.forEach((f, i) => {
     const segs = [state.tag, ...f.path.split('/').map(safeSeg)];
+    if (inQueue.has(segs.join('/'))) return;
+    inQueue.add(segs.join('/'));
     const t = Object.assign({id: ++state.dlSeq, segs, name: segs.slice(1).join('/'), url: f.url,
       expected: f.size || 0, root: null, got: 0, total: f.size || 0, speed: 0, spT: 0, spB: 0}, mk(f, i));
     state.dlTasks.push(t);
@@ -794,6 +804,7 @@ function exportJson(files) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function downloadIframe(files) {
+  files = files.filter(f => /^https?:\/\//i.test(f.url)); // 数据源不受信, 只放行 http(s)
   const total = files.reduce((s, f) => s + (f.size || 0), 0);
   toast('Downloading ' + files.length + ' files via browser, ' + human(total) + ' total');
   files.forEach((f, i) => setTimeout(() => {
