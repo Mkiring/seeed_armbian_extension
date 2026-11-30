@@ -10,7 +10,8 @@ slot_retry_max=3
 slot_retry_left=3
 
 # Normalize the retry counter, then roll back after retry exhaustion.
-ab_preboot=if test "${ota_in_progress}" = "1"; then if test "${slot_retry_left}" -gt "${slot_retry_max}"; then setenv slot_retry_left ${slot_retry_max}; fi; if test "${slot_retry_left}" -le 0; then setenv boot_slot ${boot_success}; setenv ota_in_progress 0; setenv slot_retry_left ${slot_retry_max}; saveenv; reset; fi; setexpr slot_retry_left ${slot_retry_left} - 1; saveenv; fi
+# The sub keeps the counter decimal: hush test reads setexpr hex as 0.
+ab_preboot=if test "${ota_in_progress}" = "1"; then if test "${slot_retry_left}" -gt ${slot_retry_max}; then setenv slot_retry_left ${slot_retry_max}; fi; if test "${slot_retry_left}" -gt 0; then setexpr slot_retry_left ${slot_retry_left} - 1; setexpr slot_retry_left sub 0x "" ${slot_retry_left}; saveenv; else setenv boot_slot ${boot_success}; setenv ota_in_progress 0; setenv slot_retry_left ${slot_retry_max}; saveenv; reset; fi; fi
 
 # Select only the active A/B boot partition on the configured boot device.
 ab_select_boot_part=if test "${devtype}" = "${ab_boot_devtype}" && test "${devnum}" = "${ab_boot_devnum}"; then if test "${boot_slot}" = "b"; then setenv devplist ${distro_bootpart_b}; else setenv devplist ${distro_bootpart_a}; fi; else part list ${devtype} ${devnum} -bootable devplist; env exists devplist || setenv devplist 1; fi
