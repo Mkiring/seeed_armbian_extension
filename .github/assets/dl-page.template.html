@@ -642,8 +642,9 @@ function fallbackCopy(text, done) {
 function curlScript(files) { // 数据源不受信: 段清洗防穿越 + 单引号转义防注入
   const tag = state.tag;
   const sq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+  const cl = s => String(s).replace(/[\r\n]/g, ' '); // 头行插值统一去换行, 防跳出 # 注释
   const rel = f => [safeSeg(tag), ...f.path.split('/').map(safeSeg)].join('/');
-  const lines = ['# ' + tag.replace(/[\r\n]/g, ' ') + ' / ' + state.board + ' — ' + files.length + ' files',
+  const lines = ['# ' + cl(tag) + ' / ' + cl(state.board) + ' — ' + files.length + ' files',
                  '# Run from the target root; tree: tag/board/variant/category/[ota/]; rerun to resume'];
   const dirs = [...new Set(files.map(f => rel(f).split('/').slice(0, -1).join('/')))].sort();
   dirs.forEach(d => lines.push('mkdir -p ' + sq(d)));
@@ -899,7 +900,11 @@ async function pickRootDir() { // 仅首次弹窗选择; 句柄记忆(IDB), 权�
   if (pickedName) {
     const cur = $('#dl-root').value.trim(); // 空值/绝对路径也要回写, 不能留着旧值
     let nv;
-    if (anchor && pickedName.toLowerCase() === anchor.toLowerCase()) {
+    // 绝对路径末级与选中目录同名: 大概率重选的就是原目录, 保留原值不换成推断的 ~ 路径
+    const keepAbs = cur && !cur.startsWith('~') &&
+                    cur.replace(/\/+$/, '').split('/').pop() === pickedName;
+    if (keepAbs) nv = cur;
+    else if (anchor && pickedName.toLowerCase() === anchor.toLowerCase()) {
       // 选中的就是起始目录本身: 路径 = <锚点>[/<自动下钻子目录>]
       nv = '~/' + anchor + (sub ? '/' + sub : '');
     } else if (anchor) {
@@ -1274,6 +1279,14 @@ $('#btn-aria2-push').addEventListener('click', async () => { // 无弹窗, 复�
   let h = null;
   try { h = (await idbKv('readonly', 'dlRoot')) || null; } catch (e) {}
   if (!h) { state.dlHandleReady = true; return; }
+  { // 句柄名与记录路径末级不一致(迁移重置等残留): 视同失效, 免得下载落进旧目录
+    const p = (localStorage.getItem('dl-root') || '~/Downloads').replace(/\/+$/, '');
+    if (h.name.toLowerCase() !== p.split('/').pop().toLowerCase()) {
+      try { await idbKv('readwrite', 'dlRoot', null); } catch (e2) {}
+      console.info('cleared download dir handle inconsistent with recorded path');
+      state.dlHandleReady = true; return;
+    }
+  }
   try {
     if (await h.queryPermission({mode: 'readwrite'}) !== 'granted') {
       state.dlRootHandle = h; // 权限待确认也先缓存(点击时一键授权)
@@ -1333,9 +1346,12 @@ async function dlRootSyncHandle(prev, v) {
   if (!h) return;
   const p = (prev || '~/Downloads').replace(/\/+$/, ''), n = v.replace(/\/+$/, '');
   if (n === p) return;
-  if (n.startsWith(p + '/')) {
+  // 句柄名须与记录路径末级一致(迁移残留/推断误差), 否则下钻会建到错误目录
+  if (h.name.toLowerCase() !== p.split('/').pop().toLowerCase()) h = null;
+  if (h && n.startsWith(p + '/')) {
     try {
-      for (const sg of n.slice(p.length + 1).split('/').filter(Boolean).map(safeSeg))
+      // 段不清洗: 非法段(. / ..)让 API 抛错走作废, 与输入框/aria2 用的原始路径保持一致
+      for (const sg of n.slice(p.length + 1).split('/').filter(Boolean))
         h = await h.getDirectoryHandle(sg, {create: true});
     } catch (e) { h = null; }
   } else h = null; // 上级/分叉/空值: 句柄不可达, 下次 Add 重选
