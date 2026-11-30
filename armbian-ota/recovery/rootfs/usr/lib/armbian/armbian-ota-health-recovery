@@ -29,12 +29,13 @@ ota_health_schedule_reboot() {
     echo "Controlled reboot into Rescue in 60 s (SSH window for triage; power-cycle to skip)" >&2
     # Detected failure: the system is alive and may reboot itself. This is a
     # userspace decision, not a watchdog (no panic=, no hardware wd).
-    if command -v systemd-run >/dev/null 2>&1; then
-        systemd-run --unit=ota-health-reboot --on-active=60s \
-            systemctl reboot >/dev/null 2>&1 ||
-            nohup sh -c 'sleep 60; systemctl reboot' >/dev/null 2>&1 &
-    else
-        nohup sh -c 'sleep 60; systemctl reboot' >/dev/null 2>&1 &
+    # The timer must be armed synchronously: this unit fails at exit and its
+    # cgroup cleanup kills any backgrounded child before the timer exists.
+    if ! systemd-run --unit=ota-health-reboot --on-active=60s \
+        systemctl reboot >/dev/null 2>&1; then
+        # setsid escapes the dying unit cgroup; a plain nohup child is
+        # reaped with the unit before its sleep elapses.
+        setsid sh -c 'sleep 60; systemctl reboot' >/dev/null 2>&1 &
     fi
     exit 1
 }
