@@ -2,12 +2,16 @@
 Description=Armbian AB OTA First Boot Health Check
 Documentation=file:///usr/share/armbian-ota
 DefaultDependencies=no
-After=local-fs.target armbian-ota-init-uboot.service
+# Order after ramlog: its /var/log mount races the log() tee mid-script
+# (observed killing the health check after two log lines, 261129-121839).
+After=local-fs.target armbian-ota-init-uboot.service armbian-ramlog.service
 OnFailure=armbian-ota-rollback.service
 ConditionPathExists=/var/lib/armbian-ota/ota-state.env
 
 [Service]
 Type=oneshot
+# The freshly mounted /var/log (zram) may not carry the ota log dir yet.
+ExecStartPre=/bin/mkdir -p /var/log/armbian-ota
 ExecCondition=/usr/bin/grep -qxF OTA_MODE=ab /var/lib/armbian-ota/ota-state.env
 ExecCondition=/usr/bin/grep -Eq '^STATUS=(ready_to_boot|boot_verifying)$' /var/lib/armbian-ota/ota-state.env
 # U-Boot ota_in_progress=1 required: state and U-Boot must agree an OTA boot

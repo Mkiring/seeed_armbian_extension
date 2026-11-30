@@ -454,7 +454,9 @@ log() {
     shift
     local timestamp
     timestamp="$(date '+%Y-%m-%d %H:%M:%S')"
-    echo "[${timestamp}] [${level}] $*" | tee -a "${OTA_LOG_FILE}" 2>/dev/null
+    # The tee target is time-of-boot dependent (ramlog mounts late over
+    # /var/log); a failed append must never kill the caller under set -e.
+    echo "[${timestamp}] [${level}] $*" | tee -a "${OTA_LOG_FILE}" 2>/dev/null || true
 }
 
 log_info() {
