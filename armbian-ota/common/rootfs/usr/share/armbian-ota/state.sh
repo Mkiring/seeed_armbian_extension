@@ -128,8 +128,10 @@ state_init() {
 state_get() {
     key="$1"
 
+    # Missing key is an empty value, not an error: pipefail callers would
+    # otherwise die on grep's no-match exit at a mere assignment.
     if [ -f "${OTA_STATE_FILE}" ]; then
-        grep -E "^${key}=" "${OTA_STATE_FILE}" 2>/dev/null | tail -n1 | cut -d'=' -f2-
+        grep -E "^${key}=" "${OTA_STATE_FILE}" 2>/dev/null | tail -n1 | cut -d'=' -f2- || true
     fi
 }
 

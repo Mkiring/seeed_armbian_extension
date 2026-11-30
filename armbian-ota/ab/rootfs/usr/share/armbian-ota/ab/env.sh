@@ -76,7 +76,8 @@ AB_STATE_FILE="${AB_STATE_FILE:-${OTA_STATE_FILE}}"
 ab_env_state_value() {
     local key="$1"
 
-    grep -E "^${key}=" "${AB_STATE_FILE}" 2>/dev/null | tail -n1 | cut -d'=' -f2-
+    # Missing key is an empty value, not an error (see state_get).
+    grep -E "^${key}=" "${AB_STATE_FILE}" 2>/dev/null | tail -n1 | cut -d'=' -f2- || true
 }
 
 # Rebuild slot: the pending state file's source slot, else the running slot.
