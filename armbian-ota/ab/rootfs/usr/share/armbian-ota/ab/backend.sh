@@ -266,7 +266,8 @@ ab_switch_slot() {
 
     ab_require_tools
     current_slot="$(ab_get_current_slot)"
-    [ -n "${target_slot}" ] || target_slot="$(ab_get_target_slot)"
+    # Empty arg falls to the usage error like a bad arg: a bare run must
+    # not silently arm the opposite slot (unconfirmed boot target change).
 
     case "${target_slot}" in
         a|b) ;;
