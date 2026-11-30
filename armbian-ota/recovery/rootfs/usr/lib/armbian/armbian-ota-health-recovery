@@ -33,9 +33,11 @@ ota_health_schedule_reboot() {
     # cgroup cleanup kills any backgrounded child before the timer exists.
     if ! systemd-run --unit=ota-health-reboot --on-active=60s \
         systemctl reboot >/dev/null 2>&1; then
-        # setsid escapes the dying unit cgroup; a plain nohup child is
-        # reaped with the unit before its sleep elapses.
-        setsid sh -c 'sleep 60; systemctl reboot' >/dev/null 2>&1 &
+        # No PID1 timer: hold the foreground for the triage window. Only the
+        # main process survives -- children are reaped with the unit (setsid
+        # does not change cgroup membership), so nothing may background.
+        sleep 60
+        systemctl reboot
     fi
     exit 1
 }
