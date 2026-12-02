@@ -19,10 +19,18 @@ ota_payload_tree_hash() {
 }
 
 ota_compute_payload_id() { # $1 = rootfs tar, $2 = boot staging tree
-    local root_sha boot_sha
+    local root_sha
 
     root_sha="$(sha256sum "$1" 2>/dev/null)" || return 1
     root_sha="${root_sha%% *}"
+    ota_compute_payload_id_from_sha "${root_sha}" "$2"
+}
+
+# Applier variant: the rootfs sha comes from the verified rootfs.sha256
+# (secure streams never materialize the plain tar).
+ota_compute_payload_id_from_sha() { # $1 = rootfs sha hex, $2 = boot staging tree
+    local root_sha="$1" boot_sha
+
     boot_sha="$(ota_payload_tree_hash "$2")" || return 1
 
     printf 'armbian-ota-payload-v2|R=%s|B=%s|HAS_ROOTFS=1\n' \

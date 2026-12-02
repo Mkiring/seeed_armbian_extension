@@ -81,6 +81,27 @@ ab_write_target_state() {
     ) || error_exit "Failed to write target OTA state"
 }
 
+# Identity stamp for the target rootfs (mirror of the recovery applier);
+# ops anchor only -- soft-fail so it never blocks the transaction.
+ab_write_rootfs_marker() {
+    local temp_work="$1" root_mnt="$2" boot_tree="$3"
+    local root_sha payload_id
+
+    root_sha="$(awk '{print $1}' "${temp_work}/${OTA_PAYLOAD_ROOTFS_SHA}" 2>/dev/null)"
+    [ -n "${root_sha}" ] || return 0
+    payload_id="$(ota_compute_payload_id_from_sha "${root_sha}" "${boot_tree}")" || {
+        log_warn "Failed to compute payload identity for rootfs marker"
+        return 0
+    }
+    mkdir -p "${root_mnt}/usr/share/armbian-ota" || return 0
+    printf '%s\n' "${payload_id}" > "${root_mnt}/usr/share/armbian-ota/installed-payload-id" || {
+        log_warn "Failed to write rootfs payload marker"
+        return 0
+    }
+    sync
+    log_info "rootfs payload marker written: ${payload_id}"
+}
+
 # Rebuild the target root fs via mkfs (fast path over empty_mount_dir).
 # Plain targets replay fs label+UUID so slot addressing and boot config stay
 # valid; crypto_LUKS targets mkfs the opened mapper only (LUKS header
@@ -314,6 +335,7 @@ ab_update_target_bootfs() {
     local target_boot_dev="$2"
     local target_root_type="$3"
     local target_root_uuid="$4"
+    local root_mnt="$5"
     local boot_mnt arm_env
 
     boot_mnt="$(make_ota_work_dir "ab-boot-mnt")"
@@ -335,6 +357,9 @@ ab_update_target_bootfs() {
             return 1
         }
         sync
+        # Must hash before armbianEnv is rewritten (tree then diverges from
+        # the build-side boot_stage).
+        ab_write_rootfs_marker "${temp_work}" "${root_mnt}" "${boot_mnt}"
     fi
 
     arm_env="${boot_mnt}/armbianEnv.txt"
@@ -378,13 +403,21 @@ ab_update_target_boot() {
     local target_slot="$4"
     local target_root_type="$5"
     local target_root_uuid="$6"
+    local marker_dir
 
     if [ -f "${temp_work}/${OTA_PAYLOAD_BOOT_ITB}" ]; then
         [ -n "${target_boot_dev}" ] || error_exit "Cannot find target boot partition for FIT boot image"
         ab_write_target_boot_itb "${temp_work}/${OTA_PAYLOAD_BOOT_ITB}" "${target_boot_dev}" "${target_slot}"
+        # FIT boot_stage is a single-link dir holding boot.itb; replicate
+        # it from the staged image for the marker hash.
+        marker_dir="$(make_ota_work_dir "ab-boot-id")"
+        if ln "${temp_work}/${OTA_PAYLOAD_BOOT_ITB}" "${marker_dir}/boot.itb" 2>/dev/null; then
+            ab_write_rootfs_marker "${temp_work}" "${root_mnt}" "${marker_dir}"
+        fi
+        rm -rf "${marker_dir}"
         ab_update_target_root_boot_env "${root_mnt}" "${target_root_type}" "${target_root_uuid}"
     elif [ -n "${target_boot_dev}" ] && [ -b "${target_boot_dev}" ]; then
-        ab_update_target_bootfs "${temp_work}" "${target_boot_dev}" "${target_root_type}" "${target_root_uuid}"
+        ab_update_target_bootfs "${temp_work}" "${target_boot_dev}" "${target_root_type}" "${target_root_uuid}" "${root_mnt}"
     else
         ab_update_target_root_boot_env "${root_mnt}" "${target_root_type}" "${target_root_uuid}"
     fi

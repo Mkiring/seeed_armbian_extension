@@ -2,6 +2,7 @@
 
 ota_source_library "${OTA_RUNTIME_DIR}/ab/env.sh" "A/B U-Boot environment helper" || return 1
 ota_source_library "${OTA_RUNTIME_DIR}/ab/target.sh" "A/B target update helper" || return 1
+ota_source_library "${OTA_RUNTIME_DIR}/payload-id.sh" "OTA payload identity helper" || return 1
 
 ab_require_tools() {
     ota_require_runtime fw_printenv fw_setenv blkid mount umount mountpoint tar findmnt sed grep awk reboot dd od tr blockdev df stat rm
