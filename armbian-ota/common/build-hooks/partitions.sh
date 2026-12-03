@@ -44,8 +44,11 @@ function ota_get_default_partition_sizes() {
     [[ "${extra_rootfs_mib}" =~ ^[0-9]+$ ]] ||
         exit_with_error "Invalid EXTRA_ROOTFS_MIB_SIZE" "${extra_rootfs_mib}"
 
-
-    OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-512}
+    if ota_raw_boot_enabled; then
+        OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-256}
+    else
+        OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-1024}
+    fi
     OTA_SECURITY_SIZE=${OTA_SECURITY_SIZE:-4}
     # +50% headroom for ext4 metadata and OTA growth; runtime writes go to
     # userdata. With the device-side capacity gate (110% extract margin)

@@ -314,7 +314,7 @@ Add to your board configuration or build command (identical policy for both mode
 ```bash
 OTA_ENABLE=yes
 AB_PART_OTA=yes              # A/B only; leave unset for Recovery
-OTA_BOOT_SIZE=512            # Boot partition(s) in MiB (default 512, per slot for A/B)
+OTA_BOOT_SIZE=1024           # Boot partition(s) in MiB (default: 1024 ext4 / 256 raw-FIT, per slot for A/B)
 OTA_SECURITY_SIZE=4          # Security partition in MiB (encrypted images, default 4)
 # OTA_ROOTFS_SIZE=4096       # Optional rootfs partition size override (per slot for A/B)
 OTA_USERDATA_SIZE=512        # Userdata partition in MiB (default 512, grows to full disk on first boot)

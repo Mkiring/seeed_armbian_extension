@@ -77,13 +77,14 @@ boot and two rootfs partitions).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| [`OTA_BOOT_SIZE`](../armbian-ota/common/build-hooks/partitions.sh#L31) | 512 | Boot partition(s), MiB |
+| [`OTA_BOOT_SIZE`](../armbian-ota/common/build-hooks/partitions.sh#L31) | 1024 / 256 | Boot partition(s), MiB — ext4 layouts 1024 (mirrors core DEFAULT_BOOTSIZE, c54e7fabb); raw-FIT layouts 256 (single FIT, replaced whole by OTA) |
 | [`OTA_SECURITY_SIZE`](../armbian-ota/common/build-hooks/partitions.sh#L32) | 4 | Security partition (encrypted images), MiB |
 | [`OTA_ROOTFS_SIZE`](../armbian-ota/common/build-hooks/partitions.sh#L34) | computed | Rootfs partition, MiB — `(built rootfs + EXTRA_ROOTFS_MIB_SIZE) + 50%` headroom |
 | [`OTA_USERDATA_SIZE`](../armbian-ota/common/build-hooks/partitions.sh#L36) | 512 | Userdata partition, MiB — build-time floor, expanded to the full disk on first boot |
 | `EXTRA_ROOTFS_MIB_SIZE` | 0 | Extra rootfs MiB added before headroom |
 
-Boot size precedence is `OTA_BOOT_SIZE` > `BOOTSIZE` > 512 on every
+Boot size precedence is `OTA_BOOT_SIZE` > `BOOTSIZE` > 1024 (ext4) or 256
+(raw-FIT) on every
 layout; secure boot applies the same rule to its raw boot partition
 ([`rk-secure-boot.sh:104`](../rk_secure-disk-encryption/rk-secure-boot.sh#L104)).
 

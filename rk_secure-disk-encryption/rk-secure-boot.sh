@@ -98,9 +98,7 @@ function pre_prepare_partitions__050_set_raw_boot_partition() {
 
     BOOTPART_REQUIRED="yes"
 
-    # Same boot size precedence as the recovery/A-B layouts:
-    # OTA_BOOT_SIZE > BOOTSIZE > 512.
-    export BOOTSIZE="${OTA_BOOT_SIZE:-${BOOTSIZE:-512}}"
+    export BOOTSIZE="${OTA_BOOT_SIZE:-${BOOTSIZE:-256}}"
     display_alert "secure-uboot" "Forcing boot partition size: ${BOOTSIZE} MiB" "info"
 
     # Disable standard boot filesystem handling
