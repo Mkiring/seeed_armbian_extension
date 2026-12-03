@@ -97,9 +97,8 @@ function rk_secure_boot_apply_default_overlays() {
 
 # FIT's ramdisk node takes the RAW gzip cpio; uInitrd-* on /boot is the same
 # payload with a 64-byte mkimage legacy header that FIT consumers must NOT see
-# (U-Boot boots FIT images directly, no outer uImage unwrap). initrd.img-*
-# used to be the raw source, but the slim build-hook prunes it, so resolve in
-# order: raw initrd.img-* (legacy layouts) -> strip uInitrd-* mkimage header ->
+# (U-Boot boots FIT images directly, no outer uImage unwrap). Resolve in
+# order: raw initrd.img-* (preferred) -> strip uInitrd-* mkimage header ->
 # bare uInitrd symlink target -> rootfs.cpio.gz fallback.
 function rk_secure_boot_strip_uimage_header() {
     local src="$1" dst="$2"
