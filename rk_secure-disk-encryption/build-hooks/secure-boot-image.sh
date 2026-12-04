@@ -595,6 +595,14 @@ function rk_secure_boot_flash_fit_kernel() {
 
     [[ -b "${boot_dev}" ]] || exit_with_error "FIT flash failed: target boot partition does not exist" "${boot_dev}"
 
+    # An oversized FIT dd's past the boot partition into security/rootfs
+    # with dd still exiting 0; same guard rescue-artifacts.sh enforces.
+    local fit_size boot_size
+    fit_size="$(stat -c%s "${fit_image}")"
+    boot_size="$(blockdev --getsize64 "${boot_dev}")"
+    [[ "${fit_size}" -le "${boot_size}" ]] ||
+        exit_with_error "FIT flash failed: FIT (${fit_size} bytes) exceeds the boot partition (${boot_size} bytes); raise OTA_BOOT_SIZE"
+
     display_alert "fit-flash" "dd if=${fit_image} of=${boot_dev}" "info"
     dd if="${fit_image}" of="${boot_dev}" conv=fsync || exit_with_error "FIT flash failed: dd write error" "${boot_dev}"
 
