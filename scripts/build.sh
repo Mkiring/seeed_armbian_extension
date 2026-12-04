@@ -486,7 +486,7 @@ else
         )
         # Armbian's 6000MiB desktop tmpfs estimate is low: a gnome rootfs plus
         # initramfs work overflows the ~8.9GB CI RAM cap at the final uInitrd
-        # write (run 47300727525). CLI builds keep tmpfs (2300MiB, ample).
+        # write. CLI builds keep tmpfs (2300MiB, ample).
         BUILD_CMD+=(FORCE_USE_RAMDISK=no)
     fi
 
