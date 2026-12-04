@@ -73,9 +73,10 @@ def read_mirror(base):
     slots_in = parse_slots(rcat(f"{base}/slots.json"), legacy=False)
     stable, candidate, history = slots_in["stable"], slots_in["pre-release"], slots_in["history"]
     if not any([stable, candidate, *history]):
-        # Normalization always supplies all three keys. Check their values so a
-        # valid empty pointer file cannot replace a working page with no links.
-        raise DeployError("slots.json has no published image tree pointers")
+        # An all-empty pointer file is legal: retiring the last candidate
+        # (no stable anchor yet) produces exactly this state.
+        print("::notice::slots.json has no pointers; deploying an empty page",
+              file=sys.stderr)
 
     manifests, page_slots = {}, {}
 
