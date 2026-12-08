@@ -1,31 +1,58 @@
 # A/B OTA rootfs installation hooks
 
+# Shared keys must stay byte-identical across the lineage templates;
+# drift fails the build instead of splitting legacy/v5 behavior.
+OTA_AB_TEMPLATE_SHARED_KEYS="boot_slot boot_success ota_in_progress slot_retry_max slot_retry_left ab_preboot ab_select_fit_slot"
+
+function ota_ab_templates_consistent() {
+    local legacy_env="${OTA_AB_ROOTFS}/etc/u-boot-initial-env"
+    local v5_env="${OTA_AB_ROOTFS}/etc/u-boot-initial-env-v5"
+    local key legacy_val v5_val
+
+    for key in ${OTA_AB_TEMPLATE_SHARED_KEYS}; do
+        legacy_val="$(sed -n "s/^${key}=//p" "${legacy_env}")"
+        v5_val="$(sed -n "s/^${key}=//p" "${v5_env}")"
+        [[ "${legacy_val}" == "${v5_val}" ]] ||
+            exit_with_error "A/B template drift" \
+                "${key} differs between ${legacy_env} and ${v5_env}; keep shared keys identical"
+    done
+}
+
 function ota_ab_write_complete_initial_env() {
     local root_dir="$1"
-    local default_env merged_env key
+    local default_env merged_env template_env key
 
     default_env="$(ota_default_env_file_for_rootfs "${root_dir}")" || {
         display_alert "A/B U-Boot environment" "Packaged U-Boot default environment not found" "err"
         return 1
     }
 
+    ota_ab_templates_consistent
+
     merged_env="$(mktemp)" || return 1
+
+    # v5: targeted bootflow slot boot; 2017.09: distro scan chain.
+    template_env="${OTA_AB_ROOTFS}/etc/u-boot-initial-env"
+    rk_uboot_source_is_v5 && template_env="${OTA_AB_ROOTFS}/etc/u-boot-initial-env-v5"
+
     ota_merge_uboot_env_files "${merged_env}" \
         "${default_env}" \
-        "${OTA_AB_ROOTFS}/etc/u-boot-initial-env" || {
+        "${template_env}" || {
         rm -f "${merged_env}"
         return 1
     }
 
-    grep -q '^distro_bootcmd=' "${merged_env}" &&
-        grep -q '^scan_dev_for_boot=' "${merged_env}" &&
-        grep -q '^scan_dev_for_boot_part=' "${merged_env}" || {
+    # Boot-shape contract on the default env: distro machinery or the
+    # v5 bootstd chain (the template supplies the slot-dispatch bootcmd).
+    grep -q '^distro_bootcmd=' "${default_env}" ||
+        grep -q 'bootflow' "${default_env}" || {
         rm -f "${merged_env}"
         return 1
     }
 
     # Every repair key must resolve here: a key the runtime spec lists but
     # the initial env lacks fails ab_env_repair_defaults on every boot.
+    AB_ENV_KEYS_PROBE="${merged_env}"
     # shellcheck source=/dev/null
     source "${OTA_SUPPORT_DIR}/ab/rootfs/usr/share/armbian-ota/ab/env-keys.sh" || {
         rm -f "${merged_env}"
