@@ -51,9 +51,15 @@ function ota_extract_uboot_default_env() {
         tr '\0' '\n' |
         awk 'NF { print; next } { exit }' > "${output_env}"
 
-    grep -q '^distro_bootcmd=' "${output_env}" &&
-        grep -q '^scan_dev_for_boot=' "${output_env}" &&
-        grep -q '^bootcmd=' "${output_env}"
+    # v5 (bootstd) drops distro_bootcmd; its rescue patch sets bootcmd=run ota_rescue_boot.
+    if rk_uboot_source_is_v5; then
+        grep -q '^bootcmd=run ota_rescue_boot' "${output_env}" &&
+            grep -q '^ota_rescue_boot=' "${output_env}"
+    else
+        grep -q '^distro_bootcmd=' "${output_env}" &&
+            grep -q '^scan_dev_for_boot=' "${output_env}" &&
+            grep -q '^bootcmd=' "${output_env}"
+    fi
 }
 
 function ota_default_env_file_for_rootfs() {

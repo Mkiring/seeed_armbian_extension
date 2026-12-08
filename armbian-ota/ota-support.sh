@@ -16,6 +16,11 @@ function ota_encrypted_rootfs_enabled() {
     [[ "${CRYPTROOT_ENABLE}" == "yes" && "${RK_AUTO_DECRYP}" == "yes" ]]
 }
 
+# fw_printenv for the host-side env readback; build-tools ships only mkenvimage.
+function add_host_dependencies__ota_libubootenv() {
+    EXTRA_BUILD_DEPS+=("build-tools::libubootenv-tool")
+}
+
 if [[ "${OTA_ENABLE:-}" == "yes" ]]; then
     if [[ "${BUILD_DESKTOP:-no}" == "yes" ]]; then
         OTA_IMAGE_VARIANT="desktop"

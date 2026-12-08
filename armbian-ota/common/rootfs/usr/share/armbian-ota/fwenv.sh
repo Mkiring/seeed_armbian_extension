@@ -195,7 +195,18 @@ OTA_ENV_RESCUE_BOOT_FIT='setenv boot_fit_part recovery; env set bootargs "${boot
 # Rescue fs script skeleton; @ROOT@ is spliced by fw_env_splice_root at
 # routing-set build time (LABEL=armbi_root plain, mapper on encrypted).
 OTA_ENV_RESCUE_BOOT_FS_TMPL='ext4load ${devtype} ${devnum}:1 ${kernel_addr_r} /recovery/Image && ext4load ${devtype} ${devnum}:1 ${ramdisk_addr_r} /recovery/uInitrd && ext4load ${devtype} ${devnum}:1 ${fdt_addr_r} /recovery/board.dtb && setenv bootargs "root=@ROOT@ rootwait rootfstype=ext4 console=ttyFIQ0,1500000n8 armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery" && booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}'
-OTA_ENV_RESCUE_BOOT='run ota_rescue_boot_fs || run distro_bootcmd'
+
+# Rescue tail: stock scanner by tree (distro_bootcmd vs bootflow scan);
+# build-time prefill presets OTA_FW_TREE, device probes the initial env.
+if [ -z "${OTA_FW_TREE:-}" ] &&
+   ! grep -q '^distro_bootcmd=' /etc/u-boot-initial-env 2>/dev/null; then
+    OTA_FW_TREE="bootstd"
+fi
+case "${OTA_FW_TREE:-}" in
+    bootstd) tail='bootflow scan -bl' ;;
+    *)       tail='run distro_bootcmd' ;;
+esac
+OTA_ENV_RESCUE_BOOT="run ota_rescue_boot_fs || ${tail}"
 
 # OTA_BOOT_MODE wins over the stamp; the failed read must stay exit-0.
 if [ -n "${OTA_BOOT_MODE:-}" ]; then
