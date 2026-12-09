@@ -19,6 +19,12 @@ function fetch_sources_tools__rksdk_tools() {
     rk_fetch_sdk_tools
 }
 
+# rk_tee_user builds every TA under export-ta_arm32, including the C++ os_test
+# samples; the build container ships arm-linux-gnueabihf-gcc only.
+function add_host_dependencies__rk_secure_boot_arm32_gxx() {
+    EXTRA_BUILD_DEPS+=("g++-arm-linux-gnueabihf")
+}
+
 #
 # U-Boot Hooks
 #
