@@ -42,10 +42,14 @@ function ota_ab_write_complete_initial_env() {
         return 1
     }
 
-    # Boot-shape contract on the default env: distro machinery or the
-    # v5 bootstd chain (the template supplies the slot-dispatch bootcmd).
+    # Boot-shape contract on the default env: distro machinery, the v5
+    # bootstd chain, or the v5-secure fit-only rescue chain (plain tails
+    # carry bootflow; CONFIG_FIT_SIGNATURE tails carry no scan at all).
     grep -q '^distro_bootcmd=' "${default_env}" ||
-        grep -q 'bootflow' "${default_env}" || {
+        grep -q 'bootflow' "${default_env}" ||
+        grep -q '^ota_rescue_boot=run ota_rescue_boot_fit' "${default_env}" || {
+        display_alert "A/B U-Boot environment" \
+            "Default env carries no known boot shape (distro/bootflow/rescue-fit)" "err"
         rm -f "${merged_env}"
         return 1
     }
