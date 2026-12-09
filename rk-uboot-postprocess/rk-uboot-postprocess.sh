@@ -37,12 +37,13 @@ _seeed_compile_usbplug() {
 	local usbplug_dir
 	display_alert "Compiling usbplug from source" "${soc} Maskrom recovery" "info"
 
-	# v5 tree ships single-stage <board>-usbplug defconfig (SPI NOR
-	# recovery configs folded in); 2017.09 uses two-stage
+	# v5 tree ships single-stage <board>-usbplug defconfigs (SPI NOR
+	# recovery configs folded in; per-board so the usbplug dtb carries the
+	# board's own storage nodes); 2017.09 uses two-stage
 	# rockchip-usbplug_defconfig + configs/<soc>-usbplug.config overlay.
-	if [[ -f "configs/recomputer-${soc}-devkit-usbplug_defconfig" ]]; then
+	if [[ -f "configs/${BOARD}-usbplug_defconfig" ]]; then
 		run_host_command_logged CCACHE_BASEDIR="$(pwd)" \
-			pipetty make "recomputer-${soc}-devkit-usbplug_defconfig" "${cross_compile}" "ARCH=arm"
+			pipetty make "${BOARD}-usbplug_defconfig" "${cross_compile}" "ARCH=arm"
 	else
 		run_host_command_logged CCACHE_BASEDIR="$(pwd)" \
 			pipetty make "rockchip-usbplug_defconfig" "${cross_compile}" "ARCH=arm"
@@ -51,7 +52,7 @@ _seeed_compile_usbplug() {
 
 	# RK3588 usbplug config disables SPI flash support, but Maskrom SPI
 	# NOR recovery needs it; RK3576 has it enabled. 2017.09 two-stage only.
-	if [[ "$soc" == "rk3588" && ! -f "configs/recomputer-${soc}-devkit-usbplug_defconfig" ]]; then
+	if [[ "$soc" == "rk3588" && ! -f "configs/${BOARD}-usbplug_defconfig" ]]; then
 		sed -i 's/# CONFIG_ROCKCHIP_SFC is not set/CONFIG_ROCKCHIP_SFC=y/' .config
 		sed -i 's/# CONFIG_MTD is not set/CONFIG_MTD=y/' .config
 		sed -i 's/# CONFIG_MTD_BLK is not set/CONFIG_MTD_BLK=y/' .config
