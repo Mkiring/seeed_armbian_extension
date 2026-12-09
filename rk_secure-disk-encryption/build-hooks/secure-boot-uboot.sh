@@ -52,12 +52,29 @@ function resolve_platform_bl32_blob() {
     esac
 }
 
-# PATH first, then any rkbin tools dir; rc 1 with no output when absent.
+# v5 uses the official rkbin master (bin/ layout); versions pair with the
+# family-conf bl31 pins.
+function resolve_platform_bl32_blob_v5() {
+    local platform="$1"
+
+    case "${platform}" in
+        rk3576) echo "bin/rk35/rk3576_bl32_v1.12.bin" ;;
+        rk3588) echo "bin/rk35/rk3588_bl32_v1.23.bin" ;;
+        *) echo "" ;;
+    esac
+}
+
+# PATH first, then RKBIN_DIR (v5 official rkbin), then any sdk rkbin tools dir.
 function rk_resolve_rk_sign_tool() {
     local tool rkbin_root rkbin_dir
 
     tool="$(command -v rk_sign_tool 2>/dev/null || true)"
     [[ -n "${tool}" ]] && { echo "${tool}"; return 0; }
+
+    if [[ -n "${RKBIN_DIR:-}" && -x "${RKBIN_DIR}/tools/rk_sign_tool" ]]; then
+        echo "${RKBIN_DIR}/tools/rk_sign_tool"
+        return 0
+    fi
 
     rkbin_root="$(rk_sdk_rkbin_root)"
     rkbin_dir="$(resolve_platform_rkbin_dir 2>/dev/null || true)"
@@ -70,11 +87,65 @@ function rk_resolve_rk_sign_tool() {
     return 1
 }
 
+function rk_secure_boot_stage_bl32_binman() {
+    # @tee-SEQ takes ELF or OP-TEE v1 only; the raw bl32 blob gets a synthetic
+    # v1 header. Load address = CFG_SYS_SDRAM_BASE + 0x08400000 (per-SoC:
+    # rk3576 0x40000000 base, rk3588 0x0 — a wrong base hangs BL31).
+    local blob_path="$1"
+    local tee_bin="$2"
+    local platform="$3"
+    local dram_base
+    case "${platform}" in
+        rk3576) dram_base=0x40000000 ;;
+        rk3588) dram_base=0x0 ;;
+        *) exit_with_error "No TEE DRAM base mapping for platform" "${platform}" ;;
+    esac
+    local load_addr=$((dram_base + 0x08400000))
+    local blob_size
+
+    blob_size="$(stat -c %s "${blob_path}")" ||
+        exit_with_error "BL32 blob unreadable" "${blob_path}"
+
+    # `if ! cmd <<'PY' ... PY then ... fi` only: with `cmd <<'PY' || fallback`
+    # the heredoc body starts after the marker and swallows the `||` line.
+    if ! python3 - "${blob_path}" "${tee_bin}" "${load_addr}" "${blob_size}" <<'PY'
+import struct
+import sys
+
+blob_path, tee_bin, load_addr, blob_size = (
+    sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+with open(blob_path, "rb") as blob:
+    payload = blob.read()
+if len(payload) != blob_size:
+    raise SystemExit(f"BL32 blob size changed during staging: {len(payload)} != {blob_size}")
+# OP-TEE v1 header: magic + 3 pad + init_size, start_hi, start_lo, reserved,
+# paged_size — the layout binman's Entry_tee_os.read_elf_segments() parses.
+header = b"OPTE\x01" + bytes(3) + struct.pack("<5I", blob_size, 0, load_addr, 0, 0)
+with open(tee_bin, "wb") as out:
+    out.write(header + payload)
+PY
+    then
+        exit_with_error "Failed to wrap BL32 as an OP-TEE v1 binary" "${tee_bin}"
+    fi
+    display_alert "secure-uboot" "Staged BL32 for binman (OP-TEE v1 wrapped, load=0x$(printf '%x' "${load_addr}")): ${blob_path} -> tee.bin" "info"
+}
+
 function rk_secure_boot_prepare_tee_bin() {
     local uboot_workdir="$1"
     local platform bl32_blob bl32_path
 
     platform="$(rk_detect_platform)"
+
+    if rk_uboot_source_is_v5; then
+        bl32_blob="$(resolve_platform_bl32_blob_v5 "${platform}")"
+        bl32_path="${RKBIN_DIR}/${bl32_blob}"
+        if [[ -z "${bl32_blob}" || ! -f "${bl32_path}" ]]; then
+            exit_with_error "BL32 blob missing (v5 official rkbin)" "${RKBIN_DIR:-<unset}>/${bl32_blob:-<no mapping>}"
+        fi
+        rk_secure_boot_stage_bl32_binman "${bl32_path}" "${uboot_workdir}/tee.bin" "${platform}"
+        return 0
+    fi
+
     bl32_blob="$(resolve_platform_bl32_blob "${platform}")"
     if [[ -z "${bl32_blob}" ]]; then
         exit_with_error "No BL32 blob mapping found" "BOOT_SOC=${BOOT_SOC:-} BOARD=${BOARD:-}"
@@ -180,6 +251,12 @@ function enable_optee_bootchain_bl32_fit_node() {
     # Keep this as a narrow local change instead of reusing the full secure-boot overlay.
     local fit_generator="arch/arm/mach-rockchip/make_fit_atf.sh"
 
+    # v5 packs tee-1 via binman TEE=; the generator edit below is a no-op there.
+    if rk_uboot_source_is_v5; then
+        display_alert "secure-uboot" "OP-TEE bootchain: binman flow, tee packed via TEE= (fit generator untouched)" "info"
+        return 0
+    fi
+
     if [[ ! -f "${fit_generator}" ]]; then
         display_alert "secure-uboot" "OP-TEE bootchain: FIT generator not found, skipping BL32 enable" "warn"
         return 0
@@ -218,8 +295,15 @@ function rk_secure_boot_verify_fit_images() {
     if rk_autodecrypt_enabled; then
         grep -Eq 'Image [0-9]+ \(atf-3\)' <<< "${fit_info}" ||
             exit_with_error "FIT image validation failed: missing atf-3 loadable" "${fit_image}"
-        grep -Eq 'Image [0-9]+ \(optee\)' <<< "${fit_info}" ||
-            exit_with_error "FIT image validation failed: missing optee loadable" "${fit_image}"
+        # Binman names the TEE node(s) tee-1/tee-2/...; the vendor fit
+        # generator names it optee.
+        if rk_uboot_source_is_v5; then
+            grep -Eq 'Image [0-9]+ \(tee-1\)' <<< "${fit_info}" ||
+                exit_with_error "FIT image validation failed: missing tee-1 loadable" "${fit_image}"
+        else
+            grep -Eq 'Image [0-9]+ \(optee\)' <<< "${fit_info}" ||
+                exit_with_error "FIT image validation failed: missing optee loadable" "${fit_image}"
+        fi
     fi
 
     display_alert "secure-uboot" "FIT image validation passed (${fit_image})" "info"
@@ -347,6 +431,258 @@ function rk_secure_boot_repack_signed_spl() {
     cat "${spl_dtb}" >> "${spl_bin}" || exit_with_error "Failed to append signed SPL DTB" "${spl_bin}"
 }
 
+function rk_secure_boot_generate_uboot_its_binman() {
+    # Rebuild an ITS from binman's leftovers: simple-bin.fit.fit describes the
+    # images, u-boot.itb holds the payloads (fdt-1 and tee-1 are cross-checked
+    # against u-boot.dtb / tee.bin) — mkimage signs that and -K injects.
+    local desc_dtb="$1" fit_itb="$2" uboot_dtb="$3" tee_bin="$4" out_dir="$5" its_path="$6" rsa_bits="$7"
+
+    if ! python3 - "${desc_dtb}" "${fit_itb}" "${uboot_dtb}" "${tee_bin}" "${out_dir}" "${its_path}" "${rsa_bits}" <<'PY'
+import struct
+import sys
+
+FDT_BEGIN_NODE, FDT_END_NODE, FDT_PROP, FDT_NOP, FDT_END = 1, 2, 3, 4, 9
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.props = {}
+        self.subnodes = []
+
+
+def parse_fdt(data, label):
+    magic, totalsize, off_struct, off_strings = struct.unpack_from(">IIII", data, 0)
+    if magic != 0xD00DFEED:
+        raise SystemExit(f"{label}: not an FDT blob")
+    pos, stack, root = off_struct, [], None
+    while True:
+        token = struct.unpack_from(">I", data, pos)[0]
+        pos += 4
+        if token == FDT_BEGIN_NODE:
+            end = data.index(b"\0", pos)
+            node = Node(data[pos:end].decode())
+            pos = (end + 1 + 3) & ~3
+            if stack:
+                stack[-1].subnodes.append(node)
+            elif root is None:
+                root = node
+            stack.append(node)
+        elif token == FDT_END_NODE:
+            stack.pop()
+        elif token == FDT_PROP:
+            length, nameoff = struct.unpack_from(">II", data, pos)
+            pos += 8
+            value = data[pos:pos + length]
+            pos = (pos + length + 3) & ~3
+            nstart = off_strings + nameoff
+            name = data[nstart:data.index(b"\0", nstart)].decode()
+            stack[-1].props[name] = value
+        elif token == FDT_NOP:
+            continue
+        elif token == FDT_END:
+            break
+        else:
+            raise SystemExit(f"{label}: unexpected FDT token 0x{token:x}")
+    return root, totalsize
+
+
+def cell(node, name):
+    return struct.unpack(">I", node.props[name])[0]
+
+
+def text(node, name):
+    return node.props[name].rstrip(b"\0").decode()
+
+
+def strlist(node, name):
+    return [p.decode() for p in node.props[name].rstrip(b"\0").split(b"\0") if p]
+
+
+desc_path, itb_path, uboot_dtb_path, tee_path, out_dir, its_path, rsa_bits = (
+    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], int(sys.argv[7]))
+
+desc, _ = parse_fdt(open(desc_path, "rb").read(), desc_path)
+itb_bytes, itb_base = None, 0
+images_node = confs_node = None
+for sub in desc.subnodes:
+    if sub.name == "images":
+        images_node = sub
+    elif sub.name == "configurations":
+        confs_node = sub
+if images_node is None or confs_node is None:
+    raise SystemExit(f"{desc_path}: missing images/configurations nodes")
+
+config = None
+for sub in confs_node.subnodes:
+    if sub.name == text(confs_node, "default"):
+        config = sub
+if config is None:
+    raise SystemExit(f"{desc_path}: default configuration not found")
+
+# mkimage -E keeps only data-offset/data-size in the description; payloads
+# come from the itb, whose data base = FIT_ALIGN(totalsize).
+itb_data = open(itb_path, "rb").read()
+_, itb_header = parse_fdt(itb_data, itb_path)
+itb_base = (itb_header + 511) & ~511
+
+tee_raw = open(tee_path, "rb").read()
+if tee_raw[:5] != b"OPTE\x01":
+    raise SystemExit(f"{tee_path}: missing OP-TEE v1 wrapper header")
+
+payloads = {}
+for image in images_node.subnodes:
+    doff, dsize = cell(image, "data-offset"), cell(image, "data-size")
+    blob = itb_data[itb_base + doff:itb_base + doff + dsize]
+    if len(blob) != dsize:
+        raise SystemExit(f"{itb_path}: {image.name} payload truncated "
+                         f"({len(blob)} != {dsize})")
+    if image.name.startswith("fdt"):
+        if blob != open(uboot_dtb_path, "rb").read():
+            raise SystemExit(f"{itb_path}: {image.name} payload does not match "
+                             f"{uboot_dtb_path}; rebuild before signing")
+    else:
+        if image.name.startswith("tee") and blob != tee_raw[28:]:
+            raise SystemExit(f"{itb_path}: {image.name} payload does not match "
+                             f"the raw blob inside {tee_path}")
+        with open(f"{out_dir}/{image.name}.bin", "wb") as out:
+            out.write(blob)
+    payloads[image.name] = image
+
+# The verifier rebuilds its hash list from every image reference the config
+# carries, so sign-images must list them all.
+sign_images = [p for p in ("fdt", "firmware", "loadables") if p in config.props]
+
+lines = ["/dts-v1/;", "", "/ {", "\tdescription = \"Secure signed U-Boot FIT (binman inputs)\";",
+         "\t#address-cells = <0x1>;", "", "\timages {"]
+for image in images_node.subnodes:
+    data_file = uboot_dtb_path if image.name.startswith("fdt") else f"{out_dir}/{image.name}.bin"
+    lines.append(f"\t\t{image.name} {{")
+    lines.append(f"\t\t\tdescription = \"{text(image, 'description')}\";")
+    lines.append(f"\t\t\tdata = /incbin/(\"{data_file}\");")
+    lines.append(f"\t\t\ttype = \"{text(image, 'type')}\";")
+    # Emit only the props the binman description records (flat_dt carries
+    # no os/arch/load/entry).
+    for prop in ("os", "arch", "compression", "load", "entry"):
+        if prop not in image.props:
+            continue
+        value = (f"0x{cell(image, prop):x}" if prop in ("load", "entry")
+                 else text(image, prop))
+        lines.append(f"\t\t\t{prop} = \"{value}\";" if prop in ("os", "arch", "compression")
+                     else f"\t\t\t{prop} = <{value}>;")
+    lines += ["\t\t\thash-1 {", "\t\t\t\talgo = \"sha256\";", "\t\t\t};",
+              "\t\t};", ""]
+lines += ["\t};", "", "\tconfigurations {", f"\t\tdefault = \"{config.name}\";",
+          f"\t\t{config.name} {{",
+          f"\t\t\tdescription = \"{text(config, 'description')}\";"]
+for prop in ("fdt", "firmware", "loadables"):
+    if prop in config.props:
+        values = strlist(config, prop)
+        shown = values if prop == "loadables" else values[:1]
+        rendered = ", ".join(f"\"{v}\"" for v in shown)
+        lines.append(f"\t\t\t{prop} = {rendered};")
+lines += ["\t\t\tsignature-1 {",
+          f"\t\t\t\talgo = \"sha256,rsa{rsa_bits}\";",
+          "\t\t\t\tpadding = \"pss\";",
+          "\t\t\t\tkey-name-hint = \"dev\";",
+          "\t\t\t\tsign-images = " + ", ".join(f"\"{p}\"" for p in sign_images) + ";",
+          "\t\t\t\trequired = \"conf\";",
+          "\t\t\t};",
+          "\t\t};", "\t};", "};"]
+with open(its_path, "w") as out:
+    out.write("\n".join(lines) + "\n")
+print(f"generated {its_path}: {len(payloads)} images, sign-images={' '.join(sign_images)}")
+PY
+    then
+        exit_with_error "Failed to generate the signed-FIT ITS from binman artifacts" "${its_path}"
+    fi
+    display_alert "secure-uboot" "Generated signed-FIT ITS from binman description: ${its_path}" "info"
+}
+
+
+function rk_secure_boot_require_signing_inputs() {
+    # Shared preflight for both FIT signing forms: host tools, key material,
+    # FIT_SIGNATURE config. Extra inputs (its / binman artifacts) stay at the
+    # call sites.
+    local platform="$1" keys_dir="$2" rk_sign_tool="$3"
+
+    [[ "${platform}" != "unknown" ]] || exit_with_error "Cannot sign U-Boot FIT for unknown Rockchip platform" "BOOT_SOC=${BOOT_SOC:-}"
+    [[ -x tools/mkimage && -x tools/fit_check_sign ]] || exit_with_error "Rockchip FIT signing tools missing" "${PWD}"
+    command -v fdtget >/dev/null 2>&1 || exit_with_error "fdtget is required for secure U-Boot FIT signing" "host dependency missing"
+    [[ -x "${rk_sign_tool}" ]] || exit_with_error "rk_sign_tool missing for secure U-Boot build" "${rk_sign_tool}"
+    [[ -f "${keys_dir}/dev.key" && -f "${keys_dir}/dev.pubkey" && -f "${keys_dir}/dev.crt" ]] ||
+        exit_with_error "FIT signing key material missing" "${keys_dir}"
+    grep -qx 'CONFIG_FIT_SIGNATURE=y' .config || exit_with_error "CONFIG_FIT_SIGNATURE must be enabled for full secure boot" ".config"
+    grep -qx 'CONFIG_SPL_FIT_SIGNATURE=y' .config || exit_with_error "CONFIG_SPL_FIT_SIGNATURE must be enabled for full secure boot" ".config"
+    grep -qx 'CONFIG_FIT_ENABLE_RSASSA_PSS_SUPPORT=y' .config ||
+        exit_with_error "CONFIG_FIT_ENABLE_RSASSA_PSS_SUPPORT must be enabled for full secure boot" ".config"
+}
+
+function rk_secure_boot_sign_uboot_fit_binman() {
+    # v5: binman owns the FIT assembly, so rebuild the ITS from its artifacts,
+    # then two tree-built mkimage passes (-K u-boot.dtb, then -K spl dtb),
+    # the fit_check_sign gate and the proven SPL-repack tail. Prebuilt
+    # mkimage signing does not match the v5 verify code; the tree-built one
+    # must sign.
+    local platform keys_dir rk_sign_tool fit_work rsa_bits
+    platform="$(rk_detect_platform)"
+    keys_dir="${UBOOT_FIT_KEYS_DIR:-${PWD}/keys}"
+    rk_sign_tool="$(rk_resolve_rk_sign_tool || true)"
+
+    [[ -f .config && -f simple-bin.fit.fit && -f u-boot.itb && -f u-boot.dtb && -f tee.bin ]] ||
+        exit_with_error "U-Boot binman artifacts missing for signing" "${PWD}"
+    [[ -f spl/u-boot-spl.dtb && -f spl/u-boot-spl-nodtb.bin ]] ||
+        exit_with_error "U-Boot SPL artifacts missing for signing" "${PWD}/spl"
+    rk_secure_boot_require_signing_inputs "${platform}" "${keys_dir}" "${rk_sign_tool}"
+
+    rsa_bits=2048
+    case "$(openssl rsa -in "${keys_dir}/private_key.pem" -noout -text 2>/dev/null | grep -oE '[0-9]+ bit' | head -n1)" in
+        4096*) rsa_bits=4096 ;;
+    esac
+
+    fit_work="fit/sign-work"
+    rm -rf "${fit_work}"
+    mkdir -p "${fit_work}" || exit_with_error "Failed to create signed-FIT work directory" "${PWD}/${fit_work}"
+    rk_secure_boot_generate_uboot_its_binman simple-bin.fit.fit u-boot.itb \
+        "${PWD}/u-boot.dtb" "${PWD}/tee.bin" "${PWD}/${fit_work}" \
+        "${PWD}/${fit_work}/uboot-signed.its" "${rsa_bits}"
+
+    # USBPLUG rebuilds host tools with its temporary config, leaving mkimage
+    # without FIT-signing support; restore the host tools before signing.
+    if ! rk_secure_boot_mkimage_supports_signing tools/mkimage; then
+        make -B tools-only || exit_with_error "Failed to rebuild FIT-signing U-Boot host tools" "${PWD}/tools"
+    fi
+
+    rm -f fit/uboot.itb
+    if ! fdtget -l u-boot.dtb /signature >/dev/null 2>&1; then
+        tools/mkimage -f "${fit_work}/uboot-signed.its" -k "${keys_dir}" -K u-boot.dtb \
+            -E -p 0x1000 -r "${fit_work}/uboot-passA.itb" ||
+            exit_with_error "Failed to inject the boot FIT public key into U-Boot DTB" "u-boot.dtb"
+        rm -f "${fit_work}/uboot-passA.itb"
+    fi
+    tools/mkimage -f "${fit_work}/uboot-signed.its" -k "${keys_dir}" -K spl/u-boot-spl.dtb \
+        -E -p 0x1000 -r fit/uboot.itb ||
+        exit_with_error "Failed to sign the binman-built U-Boot FIT" "${platform}"
+
+    fdtget -l u-boot.dtb /signature 2>/dev/null | grep -qx 'key-dev' ||
+        exit_with_error "FIT public key was not embedded in U-Boot control DTB" "u-boot.dtb"
+    fdtget -l spl/u-boot-spl.dtb /signature 2>/dev/null | grep -qx 'key-dev' ||
+        exit_with_error "FIT public key was not embedded in SPL DTB" "spl/u-boot-spl.dtb"
+    fdtget -p fit/uboot.itb /configurations/config-1/signature-1 2>/dev/null | grep -qx 'value' ||
+        exit_with_error "U-Boot FIT configuration was not signed" "fit/uboot.itb"
+
+    install -m 0644 fit/uboot.itb u-boot.itb || exit_with_error "Failed to install signed U-Boot FIT" "u-boot.itb"
+    tools/fit_check_sign -f u-boot.itb -k spl/u-boot-spl.dtb -s ||
+        exit_with_error "Signed U-Boot FIT verification failed" "u-boot.itb"
+
+    rk_secure_boot_verify_spl_fit_key_complete
+    rk_secure_boot_repack_signed_spl
+    rk_secure_boot_rebuild_idbloader
+    rk_secure_boot_sign_loader_artifacts "${rk_sign_tool}" "${platform}" "${keys_dir}"
+    rk_secure_boot_rebuild_spi_loader
+    display_alert "secure-uboot" "Signed U-Boot FIT, embedded SPL key, and loader artifacts (binman form)" "info"
+}
+
 function rk_secure_boot_sign_uboot_fit() {
     # Sign the Armbian-built ITS directly. Do not call Rockchip scripts/fit.sh:
     # with CONFIG_FIT_SIGNATURE it invokes make.sh --raw-compile and silently
@@ -355,21 +691,19 @@ function rk_secure_boot_sign_uboot_fit() {
     # repacks the existing SPL, and host-verifies the resulting FIT.
     rk_full_secure_boot_enabled || return 0
 
+    if rk_uboot_source_is_v5; then
+        rk_secure_boot_sign_uboot_fit_binman
+        return 0
+    fi
+
     local platform keys_dir rk_sign_tool signed_fit fit_padding
     platform="$(rk_detect_platform)"
     keys_dir="${UBOOT_FIT_KEYS_DIR:-${PWD}/keys}"
     rk_sign_tool="$(rk_resolve_rk_sign_tool || true)"
 
-    [[ "${platform}" != "unknown" ]] || exit_with_error "Cannot sign U-Boot FIT for unknown Rockchip platform" "BOOT_SOC=${BOOT_SOC:-}"
-    [[ -x tools/mkimage && -x tools/fit_check_sign ]] || exit_with_error "Rockchip FIT signing tools missing" "${PWD}"
-    command -v fdtget >/dev/null 2>&1 || exit_with_error "fdtget is required for secure U-Boot FIT signing" "host dependency missing"
-    [[ -x "${rk_sign_tool}" ]] || exit_with_error "rk_sign_tool missing for secure U-Boot build" "${rk_sign_tool}"
     [[ -f .config && -f u-boot.its && -f spl/u-boot-spl.dtb && -f spl/u-boot-spl-nodtb.bin ]] ||
         exit_with_error "U-Boot signing inputs missing" "${PWD}"
-    [[ -f "${keys_dir}/dev.key" && -f "${keys_dir}/dev.pubkey" && -f "${keys_dir}/dev.crt" ]] ||
-        exit_with_error "FIT signing key material missing" "${keys_dir}"
-    grep -qx 'CONFIG_FIT_SIGNATURE=y' .config || exit_with_error "CONFIG_FIT_SIGNATURE must be enabled for full secure boot" ".config"
-    grep -qx 'CONFIG_SPL_FIT_SIGNATURE=y' .config || exit_with_error "CONFIG_SPL_FIT_SIGNATURE must be enabled for full secure boot" ".config"
+    rk_secure_boot_require_signing_inputs "${platform}" "${keys_dir}" "${rk_sign_tool}"
     grep -Eq 'rsa(2048|4096)' u-boot.its || exit_with_error "U-Boot ITS has no supported RSA signature node" "u-boot.its"
 
     # Shared prep: prebuilt mkimage + USBPLUG-clobbered host tools + padding.

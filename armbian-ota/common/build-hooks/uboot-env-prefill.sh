@@ -31,9 +31,15 @@ function ota_uboot_env_prefill_mkenvimage() {
 
 # Verify the patch's rescue keys match fw_env_write_routing_set's rebuild.
 function ota_uboot_env_prefill_check_sync() {
-    local default_env="$1" key patch_val ours
+    local default_env="$1" key patch_val ours patch_loc
     local -a sync_keys=(ota_rescue_boot_fs ota_rescue_boot_fit ota_rescue_boot)
 
+    # Patch home differs by lineage; only the built line's path is relevant.
+    if rk_uboot_source_is_v5; then
+        patch_loc="build repo patch/u-boot/u-boot-seeed/rockchip-v5/"
+    else
+        patch_loc="extension common/patches/"
+    fi
     for key in "${sync_keys[@]}"; do
         patch_val="$(grep -m1 "^${key}=" "${default_env}" 2>/dev/null | cut -d= -f2- || true)"
         [[ -n "${patch_val}" ]] || continue
@@ -44,7 +50,7 @@ function ota_uboot_env_prefill_check_sync() {
         esac
         [[ "${patch_val}" = "${ours}" ]] ||
             exit_with_error "OTA routing env desync" \
-                "${key} differs between the U-Boot default env and fwenv.sh; sync common/patches/seeed-ota-rescue-default-env.patch with common/rootfs/usr/share/armbian-ota/fwenv.sh"
+                "${key} differs between the U-Boot default env and fwenv.sh; sync the rescue-default-env patch (${patch_loc}) with fwenv.sh"
     done
     display_alert "OTA routing env sync" "default-env patch <-> fwenv.sh rescue keys verified" "info"
 }
@@ -92,6 +98,8 @@ function ota_uboot_env_prefill_compose() {
     ota_raw_boot_enabled && OTA_BOOT_MODE="raw-fit"
     OTA_RESCUE_ROOT_DEFAULT="LABEL=armbi_root"
     ota_encrypted_rootfs_enabled && OTA_RESCUE_ROOT_DEFAULT="/dev/mapper/armbian-root"
+    # No /etc/u-boot-initial-env in the build container; pass the lineage.
+    rk_uboot_source_is_v5 && OTA_FW_TREE="bootstd" || OTA_FW_TREE="distro"
     # fwenv.sh sources find-userdata.sh; point it at the extension tree copy
     # (the device path does not exist in the build container).
     export OTA_FIND_USERDATA_PATH="${OTA_SUPPORT_DIR}/common/rootfs/usr/share/armbian-ota/find-userdata.sh"
@@ -158,23 +166,20 @@ function ota_uboot_env_prefill_assert_layout() {
 # bootcmd that will run on first boot.
 function ota_uboot_env_prefill_verify() {
     local loop="$1" seek_sector="$2" size="$3"
-    local env_info data_skip
+    local env_info cfg_file
 
-    # Redundant format: CRC(4) + flags(1) + data.
-    local data_skip=5
-    env_info="$(dd if="${loop}" bs=512 skip="${seek_sector}" count="$((size / 512))" status=none |
-        python3 -c "
-import struct, sys, zlib
-skip = ${data_skip}
-blob = sys.stdin.buffer.read()
-crc = struct.unpack('<I', blob[:4])[0]
-if (zlib.crc32(blob[skip:]) & 0xFFFFFFFF) != crc:
-    sys.exit('env blob CRC mismatch after write')
-for entry in blob[skip:].split(b'\0'):
-    if not entry:
-        break
-    print(entry.decode('utf-8', 'replace'))
-")" || exit_with_error "Env blob readback failed" "${env_info}"
+    # Same reader as the device side: fw_printenv over a two-entry config
+    # (redundant format needs both), envsize matching mkenvimage -s.
+    cfg_file="$(mktemp)" || exit_with_error "mktemp failed"
+    printf '%s 0x%x 0x%x 0x%x\n%s 0x%x 0x%x 0x%x\n' \
+        "${loop}" $((seek_sector * 512)) "${size}" "${size}" \
+        "${loop}" $((seek_sector * 512)) "${size}" "${size}" \
+        > "${cfg_file}"
+    env_info="$(fw_printenv -c "${cfg_file}" 2>&1)" || {
+        rm -f "${cfg_file}"
+        exit_with_error "Env blob readback failed" "${env_info}"
+    }
+    rm -f "${cfg_file}"
     # A/B blobs anchor on the armbian.bootdev bootcmd (+ the raw-fit override
     # on secure images); only recovery blobs carry the v0.8 routing script --
     # checking recovery tokens on an A/B blob kills every A/B leg.
@@ -207,7 +212,9 @@ for entry in blob[skip:].split(b'\0'):
                 exit_with_error "Prefilled plain env has live FIT script" "ota_rescue_boot_fit must be a refusal stub"
             grep -qx 'ota_normal_boot=run ota_normal_boot_fs' <<< "${env_info}" ||
                 exit_with_error "Prefilled env lacks plain normal boot dispatcher" "ota_normal_boot not carried into blob"
-            grep -qx 'ota_rescue_boot=run ota_rescue_boot_fs || run distro_bootcmd' <<< "${env_info}" ||
+            local rescue_tail='run ota_rescue_boot_fs || run distro_bootcmd'
+            rk_uboot_source_is_v5 && rescue_tail='run ota_rescue_boot_fs || bootflow scan -bl'
+            grep -qx "ota_rescue_boot=${rescue_tail}" <<< "${env_info}" ||
                 exit_with_error "Prefilled env lacks plain rescue dispatcher" "ota_rescue_boot not carried into blob"
         fi
         grep -q '^bootcmd=.*ota_in_progress' <<< "${env_info}" ||

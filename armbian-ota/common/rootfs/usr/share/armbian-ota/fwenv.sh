@@ -195,7 +195,22 @@ OTA_ENV_RESCUE_BOOT_FIT='setenv boot_fit_part recovery; env set bootargs "${boot
 # Rescue fs script skeleton; @ROOT@ is spliced by fw_env_splice_root at
 # routing-set build time (LABEL=armbi_root plain, mapper on encrypted).
 OTA_ENV_RESCUE_BOOT_FS_TMPL='ext4load ${devtype} ${devnum}:1 ${kernel_addr_r} /recovery/Image && ext4load ${devtype} ${devnum}:1 ${ramdisk_addr_r} /recovery/uInitrd && ext4load ${devtype} ${devnum}:1 ${fdt_addr_r} /recovery/board.dtb && setenv bootargs "root=@ROOT@ rootwait rootfstype=ext4 console=ttyFIQ0,1500000n8 armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery" && booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}'
-OTA_ENV_RESCUE_BOOT='run ota_rescue_boot_fs || run distro_bootcmd'
+
+# Rescue tail: stock scanner by tree (distro_bootcmd vs bootflow scan);
+# build-time prefill presets OTA_FW_TREE, device probes the initial env.
+# devtype source differs too: v5 env_import_board runs before bootcmd (no
+# probe needed); 2017.09 needs the rkimg_bootdev scan chain.
+if [ -z "${OTA_FW_TREE:-}" ] &&
+   ! grep -q '^distro_bootcmd=' /etc/u-boot-initial-env 2>/dev/null; then
+    OTA_FW_TREE="bootstd"
+fi
+case "${OTA_FW_TREE:-}" in
+    bootstd) tail='bootflow scan -bl'; devtype_guard='' ;;
+    *)       tail='run distro_bootcmd'
+             devtype_guard='if test -z "${devtype}"; then run rkimg_bootdev; fi; ' ;;
+esac
+OTA_ENV_RESCUE_BOOT="run ota_rescue_boot_fs || ${tail}"
+OTA_ENV_BOOTCMD="${devtype_guard}if test \"\${ota_in_progress}\" = \"1\"; then if test \"\${ota_boot_next}\" = \"normal\"; then setenv ota_boot_next recovery; if saveenv; then run ota_normal_boot; fi; run ota_rescue_boot; else run ota_rescue_boot; fi; else run ota_normal_boot; run ota_rescue_boot; fi"
 
 # OTA_BOOT_MODE wins over the stamp; the failed read must stay exit-0.
 if [ -n "${OTA_BOOT_MODE:-}" ]; then
@@ -210,7 +225,6 @@ else
     OTA_ENV_NORMAL_BOOT_FIT='echo "PLAIN: raw FIT boot refused"'
     OTA_ENV_RESCUE_BOOT_FIT='echo "PLAIN: raw FIT boot refused"'
 fi
-OTA_ENV_BOOTCMD='if test -z "${devtype}"; then run rkimg_bootdev; fi; if test "${ota_in_progress}" = "1"; then if test "${ota_boot_next}" = "normal"; then setenv ota_boot_next recovery; if saveenv; then run ota_normal_boot; fi; run ota_rescue_boot; else run ota_rescue_boot; fi; else run ota_normal_boot; run ota_rescue_boot; fi'
 
 # Rescue root for the fs branch, resolved at routing-set build time:
 # LABEL=armbi_root on plain ext4 layouts; /dev/mapper/armbian-root on
