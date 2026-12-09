@@ -111,7 +111,7 @@ _seeed_rk3576_spl_loader() {
 
 	# vendor-next: RKBOOT/RK3576MINIALL_V5.ini yields idbloader +
 	# maskrom loader in one run; the 2017.09 flow below is BRANCH=vendor.
-	if [[ "${BRANCH:-}" == "vendor-next" ]]; then
+	if rk_uboot_source_is_v5; then
 		local usbplug_v5="${RKBIN_DIR}/bin/rk35/rk3576_usbplug_v1.04.bin"
 		if [[ "${RK_COMPILE_USBPLUG:-no}" == "yes" ]]; then
 			[[ -f "${USBPLUG_BUILT_PATH:-}" ]] ||
@@ -219,7 +219,7 @@ RK3588EOF
 	# RK_COMPILE_USBPLUG=yes swaps in the source-built artifact (built
 	# before main U-Boot config, so this step never touches the tree).
 	local usbplug_path="${RKBIN_DIR}/rk35/rk3588_usbplug_v1.11.bin"
-	[[ "${BRANCH:-}" == "vendor-next" ]] && usbplug_path="${RKBIN_DIR}/bin/rk35/rk3588_usbplug_v1.11.bin"
+	rk_uboot_source_is_v5 && usbplug_path="${RKBIN_DIR}/bin/rk35/rk3588_usbplug_v1.11.bin"
 	if [[ "${RK_COMPILE_USBPLUG:-no}" == "yes" ]]; then
 		[[ -f "${USBPLUG_BUILT_PATH:-}" ]] ||
 			exit_with_error "Prebuilt RK3588 USBPlug artifact is missing" "${USBPLUG_BUILT_PATH:-<unset>}"

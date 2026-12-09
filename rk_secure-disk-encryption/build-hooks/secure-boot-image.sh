@@ -220,8 +220,12 @@ function rk_secure_boot_resolve_mkimage() {
 function rk_secure_boot_prepare_signing_toolchain() {
     local uboot_dir="$1"
 
-    # Sign with the static Rockchip prebuilt only; tree-built salt breaks verifiers.
-    [[ -x "${RK_SECURE_BOOT_MKIMAGE:-}" ]] || rk_secure_boot_resolve_mkimage
+    # v5 verify code does not accept prebuilt-signed FITs; sign tree-built.
+    if rk_uboot_source_is_v5; then
+        RK_SECURE_BOOT_MKIMAGE="${uboot_dir}/tools/mkimage"
+    else
+        [[ -x "${RK_SECURE_BOOT_MKIMAGE:-}" ]] || rk_secure_boot_resolve_mkimage
+    fi
 
     # USBPLUG can clobber tools/mkimage; rebuild from the final config.
     if [[ -x "${uboot_dir}/tools/mkimage" ]] &&
