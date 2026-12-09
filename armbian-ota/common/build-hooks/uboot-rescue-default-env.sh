@@ -24,18 +24,10 @@ function ota_stage_uboot_patch() {
 	display_alert "seeed-ota" "staged ${patch_name} -> ${target_dir}" "info"
 }
 
-# v5 lineage: BRANCH=vendor-next + rockchip-linux/u-boot (branch:v5; the
-# URL lives in BOOTSOURCE, not BOOTBRANCH). Both are final at this point.
+# v5 lineage: BRANCH=vendor-next implies u-boot-vendor-next.inc pinned
+# rockchip-linux/u-boot @ v5; same gate as rk-uboot-postprocess.sh.
 function rk_uboot_source_is_v5() {
-	[[ "${BRANCH:-}" == "vendor-next" &&
-		"${BOOTSOURCE:-}" == *rockchip-linux/u-boot* ]] || return 1
-	# Env on BLK needs the v5 env driver; the bare repo's per-board ref
-	# survives cold caches where the worktree does not.
-	local bare_git="${SRC}/cache/git-bare/u-boot"
-	git -C "${bare_git}" cat-file -e "u-boot-${BRANCH}-${BOARD}:env/blk.c" 2> /dev/null ||
-		[[ -f "${SRC}/cache/sources/u-boot-worktree/u-boot-rockchip64/v5/env/blk.c" ]] ||
-		exit_with_error "seeed-ota" "vendor-next u-boot tree has no env/blk.c — worktree layout changed?"
-	return 0
+	[[ "${BRANCH:-}" == "vendor-next" ]]
 }
 
 # Numeric prefix is load-bearing: plain-name hooks would sort BEFORE
