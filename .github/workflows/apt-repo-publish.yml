@@ -31,6 +31,11 @@ on:
         required: false
         type: boolean
         default: true
+      build_rk3572:
+        description: 'recomputer-rk3572 (wip; set armbian_build_ref=rk3572 — board config lives on that branch)'
+        required: false
+        type: boolean
+        default: false
       build_kernel:
         description: 'Build kernel debs (hotfix; U-Boot always builds) — default off, kernels come from official Armbian apt'
         required: false
@@ -74,6 +79,7 @@ jobs:
           INPUT_RK3576_MODULE: ${{ inputs.build_rk3576_module }}
           INPUT_RK3576_INDUSTRIAL: ${{ inputs.build_rk3576_industrial }}
           INPUT_RK3588: ${{ inputs.build_rk3588 }}
+          INPUT_RK3572: ${{ inputs.build_rk3572 }}
           INPUT_BUILD_KERNEL: ${{ inputs.build_kernel }}
           INPUT_REF: ${{ inputs.armbian_build_ref || 'main' }}
           GH_TOKEN: ${{ github.token }}
@@ -89,6 +95,7 @@ jobs:
           [[ "${INPUT_RK3576_MODULE}" == 'true' ]] && boards+=('recomputer-rk3576-module-devkit')
           [[ "${INPUT_RK3576_INDUSTRIAL}" == 'true' ]] && boards+=('recomputer-rk3576-industrial')
           [[ "${INPUT_RK3588}" == 'true' ]] && boards+=('recomputer-rk3588-devkit')
+          [[ "${INPUT_RK3572}" == 'true' ]] && boards+=('recomputer-rk3572')
           if [ ${#boards[@]} -eq 0 ]; then
             echo "::error::No boards selected (enable at least one build_* input)."
             exit 1
@@ -97,6 +104,7 @@ jobs:
             case "$1" in
               recomputer-rk3576-*) echo 'rk3576' ;;
               recomputer-rk3588-*) echo 'rk3588' ;;
+              recomputer-rk3572*)  echo 'rk3572' ;;
               *)                   echo 'unknown' ;;
             esac
           }
@@ -133,7 +141,8 @@ jobs:
                 requested_families="${requested_families}|${fam}|"
               [[ "${seen_families}" == *"|${fam}|"* ]] && continue
               if gh api "repos/Seeed-Studio/armbian-build/contents/config/boards/${b}.conf?ref=${RESOLVED}" --silent >/dev/null 2>&1 ||
-                 gh api "repos/Seeed-Studio/armbian-build/contents/config/boards/${b}.csc?ref=${RESOLVED}" --silent >/dev/null 2>&1; then
+                 gh api "repos/Seeed-Studio/armbian-build/contents/config/boards/${b}.csc?ref=${RESOLVED}" --silent >/dev/null 2>&1 ||
+                 gh api "repos/Seeed-Studio/armbian-build/contents/config/boards/${b}.wip?ref=${RESOLVED}" --silent >/dev/null 2>&1; then
                 kernel_boards+=("${b}:${fam}")
                 seen_families="${seen_families}|${fam}|"
               else
@@ -329,6 +338,20 @@ jobs:
         working-directory: camera_engine_rkaiq
         run: ./build-deb.sh rk3588
 
+      # rk3572 (ISP v351s) lives in the separate linux6.12 tree, not the
+      # shared 6.0x32 camera_engine_rkaiq/. Single-SOC script (no arg).
+      # Guarded on the input flag and on the tree being present at source_ref,
+      # so a source branch that predates the linux6.12 import still builds
+      # rk3576/rk3588 and falls back to prebuilt/ for rk3572.
+      - name: Build rk3572 (ISP v351s, linux6.12 tree)
+        if: ${{ inputs.build_rk3572 }}
+        run: |
+          if [ -d camera_engine_rkaiq_linux6.12 ]; then
+            cd camera_engine_rkaiq_linux6.12 && ./build-deb.sh
+          else
+            echo "::warning::camera_engine_rkaiq_linux6.12 absent at source_ref; rk3572 camera deb falls back to prebuilt/"
+          fi
+
       - name: Upload debs
         uses: actions/upload-artifact@v4
         with:
@@ -393,7 +416,7 @@ jobs:
           TARGET: ${{ matrix.value.target }}
           ARMBIAN_REF: ${{ needs.prepare.outputs.armbian_ref }}
         run: |
-          if [ -f "armbian-build/config/boards/${BOARD}.conf" ] || [ -f "armbian-build/config/boards/${BOARD}.csc" ]; then
+          if [ -f "armbian-build/config/boards/${BOARD}.conf" ] || [ -f "armbian-build/config/boards/${BOARD}.csc" ] || [ -f "armbian-build/config/boards/${BOARD}.wip" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Board ${BOARD} found in armbian-build ${ARMBIAN_REF}"
           elif [[ "$TARGET" == 'kernel' ]]; then
